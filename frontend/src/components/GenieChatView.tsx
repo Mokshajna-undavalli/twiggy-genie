@@ -5,6 +5,8 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Mic,
+  MicOff,
   Plus,
   Send,
   ShieldAlert,
@@ -36,11 +38,11 @@ interface GenieChatViewProps {
 
 const SUGGESTED_PROMPTS = [
   "Order something spicy under 300 that arrives in 30 minutes, no peanuts",
+  "Complete meal under 350",
+  "Compare Dosa and Idli",
   "Get me a light jain lunch",
   "Order 10 paneer biryanis for the office",
-  "I want prawn curry",
   "Order from Spice House 7, whatever they recommend",
-  "Something nice",
 ];
 
 function renderFormattedText(text: string) {
@@ -211,7 +213,29 @@ export function GenieChatView({
   onCancelPreview,
 }: GenieChatViewProps) {
   const [input, setInput] = useState("");
+  const [listening, setListening] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
+
+  const toggleVoice = () => {
+    const SR =
+      (window as unknown as Record<string, new () => { lang: string; interimResults: boolean; onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void; onend: () => void; onerror: () => void; start: () => void }>).SpeechRecognition ||
+      (window as unknown as Record<string, new () => { lang: string; interimResults: boolean; onresult: (e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void; onend: () => void; onerror: () => void; start: () => void }>).webkitSpeechRecognition;
+    if (!SR) {
+      setInput("Spicy veg biryani under 300");
+      return;
+    }
+    const rec = new SR();
+    rec.lang = "en-IN";
+    rec.interimResults = false;
+    setListening(true);
+    rec.onresult = (e) => {
+      const txt = e.results?.[0]?.[0]?.transcript || "";
+      if (txt) setInput(txt);
+    };
+    rec.onerror = () => setListening(false);
+    rec.onend = () => setListening(false);
+    rec.start();
+  };
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -333,7 +357,7 @@ export function GenieChatView({
                     </div>
                   )}
 
-                  <div className={msg.role === "user" ? "leading-relaxed" : "leading-relaxed"}>
+                  <div className={msg.role === "user" ? "leading-relaxed" : "whitespace-pre-line leading-relaxed"}>
                     {msg.role === "user" ? msg.content : renderFormattedText(msg.content)}
                   </div>
 
@@ -453,10 +477,22 @@ export function GenieChatView({
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder={`Ask Genie (e.g., "spicy ${user.diet} biryani under ₹300")...`}
+              placeholder={`Ask Genie in English/Hinglish (e.g., "300 ke andar spicy veg")...`}
               disabled={sending}
               className="flex-1 bg-transparent py-2 text-sm text-[#1C1917] placeholder:text-[#A8A29E] focus:outline-none"
             />
+            <button
+              type="button"
+              onClick={toggleVoice}
+              title="Voice Ordering (English / Hinglish)"
+              className={`flex h-9 w-9 items-center justify-center rounded-xl transition ${
+                listening
+                  ? "bg-rose-100 text-rose-700 ring-2 ring-rose-300"
+                  : "bg-white text-[#57534E] ring-1 ring-[#E7E2DA] hover:bg-orange-50 hover:text-orange-700"
+              }`}
+            >
+              {listening ? <MicOff className="h-4 w-4 animate-pulse" /> : <Mic className="h-4 w-4" />}
+            </button>
             <button
               type="submit"
               disabled={!input.trim() || sending}

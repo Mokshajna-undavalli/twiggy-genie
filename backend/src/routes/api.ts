@@ -36,6 +36,13 @@ import {
   searchRestaurants,
 } from "../services/catalogService.js";
 import { GuardrailError } from "../services/guardrails.js";
+import {
+  assessOrderRisk,
+  getSecurityDashboardData,
+  optimizeMealCombo,
+  resetUserPreferences,
+  updateUserPreferencesManual,
+} from "../services/intelligenceService.js";
 import { recommendDishes } from "../services/recommendationService.js";
 import type { DietType } from "../types.js";
 
@@ -344,6 +351,16 @@ apiRouter.get(
 );
 
 apiRouter.get(
+  "/orders/risk",
+  requireAuth,
+  asyncHandler((req, res) => {
+    const cartId = typeof req.query.cartId === "string" ? req.query.cartId : undefined;
+    const cart = getCart(req.userId!, cartId);
+    res.json({ risk: assessOrderRisk(req.userId!, cart) });
+  })
+);
+
+apiRouter.get(
   "/orders/:id",
   requireAuth,
   asyncHandler((req, res) => {
@@ -476,7 +493,81 @@ apiRouter.post(
   })
 );
 
-// --- Security Audit Log (for current user) ---
+// --- Security Audit Log & Prompt-Injection Dashboard (Real DB Counts) ---
+apiRouter.get(
+  "/security/dashboard",
+  requireAuth,
+  asyncHandler((req, res) => {
+    res.json(getSecurityDashboardData(req.userId!));
+  })
+);
+
+// --- Smart Budget Optimizer ---
+apiRouter.post(
+  "/optimizer/meal",
+  requireAuth,
+  asyncHandler((req, res) => {
+    const parsed = z
+      .object({
+        budget: z.number().min(100).max(5000),
+        city: z.string().optional(),
+        cuisine: z.string().optional(),
+        maxEta: z.number().min(10).max(120).optional(),
+      })
+      .parse(req.body || {});
+    const user = requireUserById(req.userId!);
+    const targetCity = parsed.city?.trim() || user.city;
+    const combo = optimizeMealCombo(user, parsed.budget, {
+      city: targetCity,
+      cuisine: parsed.cuisine,
+      maxEta: parsed.maxEta,
+    });
+    const db = getDb();
+    const availableCuisinesInCity = (
+      db
+        .prepare(
+          "SELECT DISTINCT cuisine FROM restaurants WHERE is_open = 1 AND LOWER(city) = LOWER(?) ORDER BY cuisine"
+        )
+        .all(targetCity) as Array<{ cuisine: string }>
+    ).map((r) => r.cuisine);
+    const citiesWithCuisine = parsed.cuisine
+      ? (
+          db
+            .prepare(
+              "SELECT DISTINCT city FROM restaurants WHERE is_open = 1 AND LOWER(cuisine) LIKE LOWER(?) ORDER BY city"
+            )
+            .all(`%${parsed.cuisine}%`) as Array<{ city: string }>
+        ).map((r) => r.city)
+      : [];
+    res.json({ combo, city: targetCity, availableCuisinesInCity, citiesWithCuisine });
+  })
+);
+
+// --- Editable Preference Memory ---
+apiRouter.put(
+  "/profile/memory",
+  requireAuth,
+  asyncHandler((req, res) => {
+    const parsed = z
+      .object({
+        preferredSpice: z.number().min(0).max(5).optional(),
+        avgOrderAmount: z.number().min(50).optional(),
+        favoriteCuisines: z.record(z.number()).optional(),
+        favoriteDishes: z.record(z.number()).optional(),
+      })
+      .parse(req.body || {});
+    res.json({ memory: updateUserPreferencesManual(req.userId!, parsed) });
+  })
+);
+
+apiRouter.delete(
+  "/profile/memory",
+  requireAuth,
+  asyncHandler((req, res) => {
+    res.json({ memory: resetUserPreferences(req.userId!) });
+  })
+);
+
 apiRouter.get(
   "/security/events",
   requireAuth,

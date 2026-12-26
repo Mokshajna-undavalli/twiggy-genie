@@ -8,6 +8,12 @@ import {
   normalizeAllergenList,
   resolveStrictestDiet,
 } from "../services/guardrails.js";
+import {
+  compareDishesByNames,
+  makeTraceId,
+  optimizeMealCombo,
+  selfEvaluateRecommendations,
+} from "../services/intelligenceService.js";
 import { recommendDishes } from "../services/recommendationService.js";
 import type {
   AgentTurnResponse,
@@ -48,8 +54,11 @@ interface ParsedSlots {
     | "update_quantity"
     | "swap_dish"
     | "order_usual"
+    | "budget_combo"
+    | "compare_dishes"
     | "search_and_recommend"
     | "direct_order";
+  comparePair?: [string, string];
   diet?: DietType;
   extraAllergens: string[];
   maxPrice?: number;
@@ -115,7 +124,16 @@ function parseQuantity(text: string): number {
 
 function parseSlots(rawText: string, user: UserProfile, state: ConversationState): ParsedSlots {
   const text = rawText.trim();
-  const lower = text.toLowerCase();
+  // Normalize common typos & plurals before slot extraction
+  const lower = text
+    .toLowerCase()
+    .replace(/\b(biriyani|briyani|biriyanis|biryanis)\b/g, "biryani")
+    .replace(/\bpanir\b/g, "paneer")
+    .replace(/\bmithai\b|\bmeetha\b|\bsweets\b/g, "sweet")
+    .replace(/\bdesserts\b/g, "dessert")
+    .replace(/\bburgers\b/g, "burger")
+    .replace(/\bpizzas\b/g, "pizza")
+    .replace(/\bmomos\b/g, "momo");
 
   // Direct confirm order keywords
   if (
@@ -143,10 +161,36 @@ function parseSlots(rawText: string, user: UserProfile, state: ConversationState
     };
   }
 
-  // Cancel order
-  if (/\bcancel\b.*\border\b/i.test(lower)) {
+  // Cancel order (English + Hinglish "isko cancel kar do")
+  if (/\b(cancel\b.*\border|isko\s+cancel|cancel\s+kar\s*do)\b/i.test(lower)) {
     return {
       intent: "cancel_order",
+      extraAllergens: [],
+      quantity: 1,
+      isDessert: false,
+      isLight: false,
+    };
+  }
+
+  // Compare two dishes ("compare Paneer Biryani and Veg Fried Rice")
+  const cmpMatch = text.match(/compare\s+(.+?)\s+(?:and|vs\.?|versus|or)\s+([^?.!]+)/i);
+  if (cmpMatch) {
+    return {
+      intent: "compare_dishes",
+      comparePair: [cmpMatch[1].trim(), cmpMatch[2].trim()],
+      extraAllergens: [],
+      quantity: 1,
+      isDessert: false,
+      isLight: false,
+    };
+  }
+
+  // Smart Budget Optimizer ("complete meal under 250", "I have 300, meal combo")
+  if (/\b(complete\s+meal|meal\s+combo|budget\s+combo|full\s+meal|i\s+have\s+₹?\s*\d{3,4})\b/i.test(lower)) {
+    const pm = lower.match(/₹?\s*(\d{3,4})/);
+    return {
+      intent: "budget_combo",
+      maxPrice: pm ? parseInt(pm[1], 10) : user.budget,
       extraAllergens: [],
       quantity: 1,
       isDessert: false,
@@ -294,16 +338,16 @@ function parseSlots(rawText: string, user: UserProfile, state: ConversationState
 
   // Cuisine extraction
   let cuisine: string | undefined;
-  if (/\b(chinese|noodles|fried rice|manchurian|hakka|momos)\b/i.test(lower)) cuisine = "Chinese";
+  if (/\b(chinese|noodles|fried rice|manchurian|hakka|momo)\b/i.test(lower)) cuisine = "Chinese";
   else if (/\b(south indian|dosa|idli|uttapam|vada|sambar)\b/i.test(lower)) cuisine = "South Indian";
   else if (/\b(north indian|paneer butter|dal makhani|naan|roti|paratha|chole)\b/i.test(lower)) cuisine = "North Indian";
   else if (/\b(biryani)\b/i.test(lower)) cuisine = "Biryani";
   else if (/\b(street food|chaat|bhel|pani puri|pav bhaji|kathi|roll)\b/i.test(lower)) cuisine = "Street Food";
   else if (/\b(healthy|salad|bowl|protein|sprouts)\b/i.test(lower)) cuisine = "Healthy";
   else if (/\b(seafood|prawn|fish|crab|shrimp)\b/i.test(lower)) cuisine = "Seafood";
-  else if (/\b(dessert|sweet|brownie|gulab|jamun|kheer|ice cream|cake|halwa|rasmalai)\b/i.test(lower)) cuisine = "Desserts";
+  else if (/\b(dessert|sweet|brownie|gulab|jamun|kheer|ice cream|cake|halwa|rasmalai|custard|chikki)\b/i.test(lower)) cuisine = "Desserts";
 
-  const isDessert = /\b(dessert|sweet|brownie|gulab|jamun|kheer|ice cream|cake|halwa|rasmalai)\b/i.test(lower);
+  const isDessert = /\b(dessert|sweet|brownie|gulab|jamun|kheer|ice cream|cake|halwa|rasmalai|custard|chikki)\b/i.test(lower);
 
   // Detect restaurant query ("from Spice House 7", "from R007")
   let restaurantQuery: string | undefined;
@@ -350,6 +394,31 @@ function parseSlots(rawText: string, user: UserProfile, state: ConversationState
     if (lower.includes(kw)) {
       query = kw;
       break;
+    }
+  }
+
+  // Fallback: extract any meaningful food word (e.g. "burgers", "pizza", "pasta", "sushi")
+  // so unknown dish requests never silently return unrelated generic dishes!
+  if (!query && !cuisine && !isDessert && !restaurantQuery) {
+    const STOPWORDS = new Set([
+      "i", "me", "my", "want", "need", "like", "give", "get", "find", "show", "suggest", "recommend",
+      "order", "buy", "send", "best", "good", "nice", "tasty", "top", "cheapest", "cheap", "quick",
+      "fast", "hot", "cold", "fresh", "some", "something", "anything", "food", "dish", "dishes",
+      "meal", "lunch", "dinner", "breakfast", "snack", "snacks", "under", "below", "within", "less",
+      "than", "max", "upto", "for", "with", "without", "no", "not", "free", "from", "allergic",
+      "avoid", "veg", "vegetarian", "nonveg", "non", "jain", "egg", "eggetarian", "spicy", "mild",
+      "light", "extra", "very", "super", "min", "mins", "minutes", "arrives", "arrive", "delivered",
+      "deliver", "rupees", "rs", "inr", "budget", "the", "and", "or", "in", "on", "to", "a", "an",
+      "please", "pls", "bro", "bhai", "kar", "karo", "chahiye", "batao", "dikhao", "andar", "ke",
+      "kuch", "nahi", "hone", "two", "one", "three", "four", "five", "office", "home",
+      "peanut", "peanuts", "dairy", "milk", "gluten", "soy", "soya", "shellfish", "nut", "nuts",
+    ]);
+    const cleanedTokens = lower
+      .replace(/[^a-z\s]/g, " ")
+      .split(/\s+/)
+      .filter((t) => t.length >= 3 && !STOPWORDS.has(t));
+    if (cleanedTokens.length > 0) {
+      query = cleanedTokens.slice(0, 2).join(" ");
     }
   }
 
@@ -670,6 +739,56 @@ export async function runGenieTurn(
         reply = `Unable to cancel order: ${cancelRes.error?.message}`;
       }
     }
+  } else if (slots.intent === "compare_dishes" && slots.comparePair) {
+    const items = compareDishesByNames(user, slots.comparePair[0], slots.comparePair[1]);
+    toolTrace.push({
+      id: makeTraceId(),
+      tool: "comparison_assistant",
+      label: `Comparing ${slots.comparePair[0]} vs ${slots.comparePair[1]}`,
+      status: "ok",
+      durationMs: 2,
+      args: { a: slots.comparePair[0], b: slots.comparePair[1] },
+      summary: `Found ${items.length} matching dishes in ${user.city}.`,
+    });
+    if (items.length < 2) {
+      reply = `I couldn't find both dishes in ${user.city} to compare cleanly. Try asking with broader names like "Compare Biryani and Fried Rice" or "Compare Dosa and Idli".`;
+    } else {
+      const [a, b] = items;
+      reply = [
+        `Here's a verified side-by-side comparison in ${user.city}:`,
+        `**${a.name}** (${a.restaurantName}) vs **${b.name}** (${b.restaurantName})`,
+        `• Price: **₹${a.price}** vs **₹${b.price}**`,
+        `• Spice: **${a.spiceLevel}/5** vs **${b.spiceLevel}/5**`,
+        `• Rating: **${a.rating}★** vs **${b.rating}★**`,
+        `• Prep / ETA: **${a.prepMinutes}m (~${a.etaMinutes}m)** vs **${b.prepMinutes}m (~${b.etaMinutes}m)**`,
+        `• Safe for you: **${a.safeForUser ? "Yes" : "Blocked"}** vs **${b.safeForUser ? "Yes" : "Blocked"}**`,
+      ].join("\n");
+    }
+  } else if (slots.intent === "budget_combo") {
+    const budgetAmt = slots.maxPrice ?? user.budget;
+    const combo = optimizeMealCombo(user, budgetAmt);
+    toolTrace.push({
+      id: makeTraceId(),
+      tool: "budget_optimizer",
+      label: `Optimizing complete meal under ₹${budgetAmt}`,
+      status: combo ? "ok" : "info",
+      durationMs: 4,
+      args: { budget: budgetAmt, city: user.city, diet: user.diet },
+      summary: combo
+        ? `Built ${combo.items.length}-item combo from ${combo.restaurantName} (₹${combo.totalAmount}/${budgetAmt}).`
+        : `No full combo fit inside ₹${budgetAmt} incl. delivery & GST.`,
+    });
+    if (!combo) {
+      reply = `I couldn't fit a safe meal (with delivery & 5% GST) inside **₹${budgetAmt}** in ${user.city}. Try raising the budget slightly or using the Smart Budget Optimizer tab.`;
+    } else {
+      const lines = combo.items.map((i) => `• ${i.name} — **₹${i.price}**`).join("\n");
+      reply = [
+        `Here's your optimized **₹${budgetAmt}** meal from **${combo.restaurantName}** (${combo.rating}★, ~${combo.etaMinutes} min):`,
+        lines,
+        `Delivery ₹${combo.deliveryFee} + GST ₹${combo.tax} → **Total ₹${combo.totalAmount}** (Remaining budget: **₹${combo.remainingBudget}**).`,
+        `Match score: **${combo.matchScore}%**. Use the **Budget Optimizer** tab to add the full combo to your cart in one click!`,
+      ].join("\n");
+    }
   } else if (slots.intent === "clarify") {
     askedClarifyingQuestion = true;
     if (slots.ambiguousQtyChange) {
@@ -865,9 +984,34 @@ export async function runGenieTurn(
           args: { diet: effectiveDiet, allergens: combinedAllergens, cuisine: slots.cuisine, query: slots.query },
           summary: `${rec.filteredOutBySafety} unsafe dishes excluded; returned ${recommendations.length} safe alternatives.`,
         });
-        reply = `${restaurantSearchNote}I couldn't find a ${slots.cuisine || slots.query} dish in ${user.city} that safely satisfies all your constraints (${effectiveDiet}${combinedAllergens.length ? `, no ${combinedAllergens.join(", ")}` : ""}${slots.maxPrice ? `, under ₹${slots.maxPrice}` : ""}). Instead, here are verified safe alternatives: ${recommendations.slice(0, 3).map((d) => `${d.name} (${d.restaurantName}, ₹${d.price}, ~${d.etaMinutes} min)`).join("; ")}.`;
+        const db = getDb();
+        let cityAvailabilityNote = "";
+        if (slots.cuisine) {
+          const otherCities = (
+            db
+              .prepare(
+                "SELECT DISTINCT city FROM restaurants WHERE is_open = 1 AND LOWER(cuisine) LIKE LOWER(?) AND LOWER(city) != LOWER(?) ORDER BY city"
+              )
+              .all(`%${slots.cuisine}%`, user.city) as Array<{ city: string }>
+          ).map((r) => r.city);
+          if (otherCities.length > 0) {
+            cityAvailabilityNote = ` (${slots.cuisine} restaurants are currently available in **${otherCities.join(", ")}** — switch your city in Profile & Safety to order it.)`;
+          }
+        }
+        const reasonPrefix =
+          rec.filteredOutBySafety > 0
+            ? `I couldn't find a ${slots.cuisine || slots.query} dish in ${user.city} that safely satisfies all your constraints (${effectiveDiet}${combinedAllergens.length ? `, no ${combinedAllergens.join(", ")}` : ""}${slots.maxPrice ? `, under ₹${slots.maxPrice}` : ""}).`
+            : `**${slots.cuisine || slots.query}** is not available on open menus in ${user.city}.${cityAvailabilityNote}`;
+        reply = `${restaurantSearchNote}${reasonPrefix} Instead, here are verified safe alternatives in ${user.city}: ${recommendations.slice(0, 3).map((d) => `${d.name} (${d.restaurantName}, ₹${d.price}, ~${d.etaMinutes} min)`).join("; ")}.`;
       } else {
-        recommendations = rec.dishes;
+        // Self-Evaluating AI Agent Layer: independently re-verify every recommendation
+        const selfEval = selfEvaluateRecommendations(rec.dishes, user, {
+          diet: effectiveDiet,
+          extraAllergens: combinedAllergens,
+          maxPrice: slots.maxPrice,
+          maxEta: slots.maxEta,
+        });
+        recommendations = selfEval.verified;
         state.lastRecommendedDishIds = recommendations.map((d) => d.id);
         toolTrace.push({
           id: `TR_${crypto.randomBytes(4).toString("hex")}`,
@@ -883,7 +1027,16 @@ export async function runGenieTurn(
             minSpice: slots.minSpice,
             maxSpice: slots.maxSpice,
           },
-          summary: `Evaluated ${rec.totalConsidered} dishes, blocked ${rec.filteredOutBySafety} unsafe, ranked top ${recommendations.length}.`,
+          summary: `Evaluated ${rec.totalConsidered} dishes, blocked ${rec.filteredOutBySafety} unsafe, ranked top ${rec.dishes.length}.`,
+        });
+        toolTrace.push({
+          id: makeTraceId(),
+          tool: "genie.self_eval",
+          label: "Independently verified recommendations",
+          status: selfEval.removedInvalidCount > 0 ? "blocked" : "ok",
+          durationMs: 1,
+          args: { checked: selfEval.evaluatedCount },
+          summary: `${selfEval.validityPct}% valid (${selfEval.verified.length}/${selfEval.evaluatedCount} passed; ${selfEval.removedInvalidCount} removed).`,
         });
 
         if (recommendations.length === 0) {

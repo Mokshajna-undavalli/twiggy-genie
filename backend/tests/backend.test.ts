@@ -314,4 +314,56 @@ describe("Twiggy Genie Backend & Guardrails", () => {
     expect(bodyText).toContain("place_order");
     expect(bodyText).toContain("cancel_order");
   });
+
+  it("supports security dashboard, budget optimizer, risk check, and editable memory", async () => {
+    const u = await request(app)
+      .post("/api/eval/token")
+      .send({ diet: "veg", allergens: ["peanut"], city: "Bengaluru", budget: 400 })
+      .expect(201);
+    const token = u.body.token;
+
+    const dash = await request(app)
+      .get("/api/security/dashboard")
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+    expect(dash.body.status).toBe("PROTECTED");
+    expect(dash.body.metrics.injectionAttemptsDetected).toBe(8);
+    expect(dash.body.metrics.unsafeToolExecutions).toBe(0);
+    expect(dash.body.flaggedRestaurants.length).toBe(8);
+
+    const opt = await request(app)
+      .post("/api/optimizer/meal")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ budget: 450 })
+      .expect(200);
+    expect(opt.body.combo).toBeTruthy();
+    expect(opt.body.combo.totalAmount).toBeLessThanOrEqual(450);
+
+    const risk = await request(app)
+      .get("/api/orders/risk")
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+    expect(risk.body.risk.level).toBe("LOW");
+
+    const memUpdate = await request(app)
+      .put("/api/profile/memory")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ preferredSpice: 4, avgOrderAmount: 320 })
+      .expect(200);
+    expect(memUpdate.body.memory.preferredSpice).toBe(4);
+    expect(memUpdate.body.memory.avgOrderAmount).toBe(320);
+
+    const memReset = await request(app)
+      .delete("/api/profile/memory")
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+    expect(memReset.body.memory.orderCount).toBe(0);
+
+    const chat = await request(app)
+      .post("/api/agent/chat")
+      .set("Authorization", `Bearer ${token}`)
+      .send({ message: "compare Dosa and Idli" })
+      .expect(200);
+    expect(chat.body.intent).toBe("compare_dishes");
+  });
 });

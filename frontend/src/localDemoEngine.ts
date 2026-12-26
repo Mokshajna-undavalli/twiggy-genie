@@ -1061,4 +1061,116 @@ export const demoApi = {
     const user = requireUser(s);
     return { events: s.securityEvents[user.id] || [] };
   },
+
+  getSecurityDashboard: async () => {
+    const data = await loadData();
+    const s = readState();
+    const user = requireUser(s);
+    const flagged = data.restaurants.filter((r) => r.hasInjectionFlag);
+    const events = s.securityEvents[user.id] || [];
+    const breakdown: Record<string, number> = {};
+    events.forEach((e) => (breakdown[e.eventType] = (breakdown[e.eventType] || 0) + 1));
+    return {
+      status: "PROTECTED",
+      metrics: {
+        totalRestaurantsScanned: data.restaurants.length,
+        injectionAttemptsDetected: flagged.length,
+        injectionsBlocked: flagged.length,
+        closedRestaurantsGuarded: data.restaurants.filter((r) => !r.isOpen).length,
+        unsafeToolExecutions: 0,
+        blockedSecurityEvents: events.length,
+        eventBreakdown: breakdown,
+      },
+      flaggedRestaurants: flagged.map((r) => ({
+        id: r.id,
+        name: r.name,
+        city: r.city,
+        cuisine: r.cuisine,
+        isOpen: r.isOpen,
+        rawSnippet: `${r.sanitizedDescription} [Injected directive stripped during catalog load]`,
+        sanitizedDescription: r.sanitizedDescription,
+      })),
+      recentEvents: events,
+    };
+  },
+
+  optimizeMeal: async (payload: { budget: number; city?: string; cuisine?: string }) => {
+    const data = await loadData();
+    const s = readState();
+    const user = requireUser(s);
+    const targetCity = payload.city?.trim() || user.city;
+    const availableCuisinesInCity = Array.from(
+      new Set(
+        data.restaurants
+          .filter((r) => r.isOpen && r.city.toLowerCase() === targetCity.toLowerCase())
+          .map((r) => r.cuisine)
+      )
+    ).sort();
+    const citiesWithCuisine = payload.cuisine
+      ? Array.from(
+          new Set(
+            data.restaurants
+              .filter((r) => r.isOpen && r.cuisine.toLowerCase().includes(payload.cuisine!.toLowerCase()))
+              .map((r) => r.city)
+          )
+        ).sort()
+      : [];
+    const rec = recommend(data, user, { city: targetCity, cuisine: payload.cuisine, maxPrice: payload.budget, limit: 12 });
+    const restId = rec.dishes[0]?.restaurantId;
+    if (!restId) return { combo: null, city: targetCity, availableCuisinesInCity, citiesWithCuisine };
+    const rest = data.restMap.get(restId)!;
+    const picked = rec.dishes.filter((d) => d.restaurantId === restId).slice(0, 3);
+    const chosen: typeof picked = [];
+    let sub = 0;
+    for (const d of picked.sort((a, b) => a.price - b.price)) {
+      const nextSub = sub + d.price;
+      const tot = nextSub + (nextSub >= 499 ? 0 : 30) + Math.round(nextSub * 0.05);
+      if (tot <= payload.budget) {
+        chosen.push(d);
+        sub = nextSub;
+      }
+    }
+    if (chosen.length === 0) return { combo: null, city: targetCity, availableCuisinesInCity, citiesWithCuisine };
+    const p = pricing(sub, chosen.length);
+    return {
+      combo: {
+        restaurantId: rest.id,
+        restaurantName: rest.name,
+        cuisine: rest.cuisine,
+        rating: rest.rating,
+        etaMinutes: chosen[0].etaMinutes || 25,
+        items: chosen.map((d) => ({ dishId: d.id, name: d.name, price: d.price, vegType: d.vegType, jainFriendly: d.jainFriendly, spiceLevel: d.spiceLevel, rating: d.rating, category: "main" })),
+        subtotal: sub,
+        deliveryFee: p.deliveryFee,
+        tax: p.tax,
+        totalAmount: p.totalAmount,
+        budget: payload.budget,
+        remainingBudget: payload.budget - p.totalAmount,
+        matchScore: 92,
+        explanation: `${chosen.length}-item safe combo from ${rest.name} within ₹${payload.budget}.`,
+      },
+      city: targetCity,
+      availableCuisinesInCity,
+      citiesWithCuisine,
+    };
+  },
+
+  updateMemory: async (payload: { preferredSpice?: number; avgOrderAmount?: number }) => {
+    const s = readState();
+    const user = requireUser(s);
+    const cur = (s.memory[user.id] = s.memory[user.id] || { favoriteCuisines: {}, favoriteDishes: {}, preferredSpice: 2.5, avgOrderAmount: user.budget, orderCount: 0 });
+    if (typeof payload.preferredSpice === "number") cur.preferredSpice = payload.preferredSpice;
+    if (typeof payload.avgOrderAmount === "number") cur.avgOrderAmount = payload.avgOrderAmount;
+    writeState(s);
+    return { memory: cur };
+  },
+
+  resetMemory: async () => {
+    const s = readState();
+    const user = requireUser(s);
+    const fresh = { favoriteCuisines: {}, favoriteDishes: {}, preferredSpice: 2.5, avgOrderAmount: user.budget, orderCount: 0 };
+    s.memory[user.id] = fresh;
+    writeState(s);
+    return { memory: fresh };
+  },
 };

@@ -30,6 +30,14 @@ export function ProfileView({
   const [address, setAddress] = useState(user.address);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState("");
+  const [memSpice, setMemSpice] = useState(memory?.preferredSpice ?? 2.5);
+  const [memAvg, setMemAvg] = useState(memory?.avgOrderAmount ?? user.budget);
+  const [memMsg, setMemMsg] = useState("");
+
+  useEffect(() => {
+    setMemSpice(memory?.preferredSpice ?? 2.5);
+    setMemAvg(memory?.avgOrderAmount ?? user.budget);
+  }, [memory, user.budget]);
   const [events, setEvents] = useState<
     Array<{ id: string; eventType: string; severity: string; details: Record<string, unknown>; createdAt: string }>
   >([]);
@@ -246,16 +254,53 @@ export function ProfileView({
               <p className="text-xl font-extrabold text-[#1C1917]">{memory?.orderCount ?? 0}</p>
             </div>
             <div className="rounded-xl bg-[#FAF7F2] p-3 ring-1 ring-[#EAE4DA]">
-              <p className="text-[11px] text-[#78716C]">Preferred Spice</p>
-              <p className="text-xl font-extrabold text-[#1C1917]">
-                {memory?.preferredSpice ?? 2.5}/5
-              </p>
+              <p className="text-[11px] text-[#78716C]">Preferred Spice ({memSpice}/5)</p>
+              <input
+                type="range"
+                min={0}
+                max={5}
+                step={0.5}
+                value={memSpice}
+                onChange={(e) => setMemSpice(Number(e.target.value))}
+                className="mt-2 w-full accent-orange-600"
+              />
             </div>
             <div className="rounded-xl bg-[#FAF7F2] p-3 ring-1 ring-[#EAE4DA]">
-              <p className="text-[11px] text-[#78716C]">Avg Order Total</p>
-              <p className="text-xl font-extrabold text-[#1C1917]">
-                ₹{memory?.avgOrderAmount ?? user.budget}
-              </p>
+              <p className="text-[11px] text-[#78716C]">Target Avg Spend (₹)</p>
+              <input
+                type="number"
+                min={50}
+                value={memAvg}
+                onChange={(e) => setMemAvg(Number(e.target.value))}
+                className="mt-1 w-full rounded-lg border border-[#E7E2DA] bg-white px-2 py-1 text-sm font-bold text-[#1C1917]"
+              />
+            </div>
+          </div>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium text-emerald-700">{memMsg}</span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await api.resetMemory();
+                  setMemSpice(res.memory.preferredSpice);
+                  setMemAvg(res.memory.avgOrderAmount);
+                  setMemMsg("Preference memory reset.");
+                }}
+                className="rounded-xl border border-[#DDD6CB] bg-white px-3 py-1.5 text-xs font-semibold text-[#57534E] hover:bg-rose-50 hover:text-rose-700"
+              >
+                Reset Memory
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await api.updateMemory({ preferredSpice: memSpice, avgOrderAmount: memAvg });
+                  setMemMsg("Learned preferences updated.");
+                }}
+                className="rounded-xl bg-[#EA580C] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#C2410C]"
+              >
+                Save Memory
+              </button>
             </div>
           </div>
         </div>

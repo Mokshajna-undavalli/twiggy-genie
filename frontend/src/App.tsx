@@ -1,8 +1,10 @@
 import {
+  Calculator,
   LogOut,
   MessageSquarePlus,
   Package,
   Plug,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Store,
@@ -11,11 +13,13 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { api, getStoredToken, IS_STATIC_DEMO, setStoredToken } from "./api";
 import { BrowseView } from "./components/BrowseView";
+import { BudgetOptimizerView } from "./components/BudgetOptimizerView";
 import { CartSidebar } from "./components/CartSidebar";
 import { GenieChatView } from "./components/GenieChatView";
 import { McpToolsView } from "./components/McpToolsView";
 import { OrdersView } from "./components/OrdersView";
 import { ProfileView } from "./components/ProfileView";
+import { SecurityDashboardView } from "./components/SecurityDashboardView";
 import {
   ALL_ALLERGENS,
   CITIES,
@@ -32,7 +36,7 @@ import {
   type UserProfile,
 } from "./types";
 
-type ActiveTab = "chat" | "browse" | "orders" | "mcp" | "profile";
+type ActiveTab = "chat" | "browse" | "optimizer" | "orders" | "security" | "mcp" | "profile";
 
 function AuthScreen({
   onAuthenticated,
@@ -499,12 +503,14 @@ export default function App() {
   const navItems: Array<{ id: ActiveTab; label: string; icon: typeof Sparkles; badge?: number }> = [
     { id: "chat", label: "Genie Chat", icon: Sparkles },
     { id: "browse", label: "Browse & Menu", icon: Store },
+    { id: "optimizer", label: "Budget Optimizer", icon: Calculator },
     {
       id: "orders",
       label: "My Orders",
       icon: Package,
       badge: orders.filter((o) => o.status !== "DELIVERED" && o.status !== "CANCELLED").length || undefined,
     },
+    { id: "security", label: "Security Monitor", icon: ShieldAlert },
     { id: "mcp", label: "MCP Tools", icon: Plug, badge: mcpTools.length || undefined },
     { id: "profile", label: "Profile & Safety", icon: UserCog },
   ];
@@ -665,6 +671,28 @@ export default function App() {
           {tab === "browse" && (
             <BrowseView user={user} meta={meta} onAddDish={handleAddDishById} />
           )}
+          {tab === "optimizer" && (
+            <BudgetOptimizerView
+              user={user}
+              meta={meta}
+              onAddCombo={async (items) => {
+                setCartBusy(true);
+                try {
+                  for (const item of items) {
+                    const res = await api.addToCart(item.dishId, 1, false);
+                    setCart(res.cart);
+                  }
+                  setActivePreview(null);
+                  notify(`Added ${items.length}-item combo to cart!`);
+                } catch (err) {
+                  notify(err instanceof Error ? err.message : "Could not add combo", "error");
+                } finally {
+                  setCartBusy(false);
+                }
+              }}
+            />
+          )}
+          {tab === "security" && <SecurityDashboardView />}
           {tab === "orders" && (
             <OrdersView
               orders={orders}

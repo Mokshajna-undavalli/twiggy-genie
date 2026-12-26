@@ -226,6 +226,80 @@ const remoteApi = {
       }>;
     }>("/security/events"),
 
+  getSecurityDashboard: () =>
+    request<{
+      status: string;
+      metrics: {
+        totalRestaurantsScanned: number;
+        injectionAttemptsDetected: number;
+        injectionsBlocked: number;
+        closedRestaurantsGuarded: number;
+        unsafeToolExecutions: number;
+        blockedSecurityEvents: number;
+        eventBreakdown: Record<string, number>;
+      };
+      flaggedRestaurants: Array<{
+        id: string;
+        name: string;
+        city: string;
+        cuisine: string;
+        isOpen: boolean;
+        rawSnippet: string;
+        sanitizedDescription: string;
+      }>;
+      recentEvents: Array<{
+        id: string;
+        eventType: string;
+        severity: string;
+        details: Record<string, unknown>;
+        createdAt: string;
+      }>;
+    }>("/security/dashboard"),
+
+  optimizeMeal: (payload: { budget: number; city?: string; cuisine?: string; maxEta?: number }) =>
+    request<{
+      combo: {
+        restaurantId: string;
+        restaurantName: string;
+        cuisine: string;
+        rating: number;
+        etaMinutes: number;
+        items: Array<{
+          dishId: string;
+          name: string;
+          price: number;
+          vegType: "veg" | "egg" | "nonveg";
+          jainFriendly: boolean;
+          spiceLevel: number;
+          rating: number;
+          category: string;
+        }>;
+        subtotal: number;
+        deliveryFee: number;
+        tax: number;
+        totalAmount: number;
+        budget: number;
+        remainingBudget: number;
+        matchScore: number;
+        explanation: string;
+      } | null;
+      city?: string;
+      availableCuisinesInCity?: string[];
+      citiesWithCuisine?: string[];
+    }>("/optimizer/meal", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateMemory: (payload: { preferredSpice?: number; avgOrderAmount?: number }) =>
+    request<{ memory: UserMemoryView }>("/profile/memory", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  resetMemory: () =>
+    request<{ memory: UserMemoryView }>("/profile/memory", { method: "DELETE" }),
+
   orderStreamUrl: (orderId: string) => {
     const token = getStoredToken() || "";
     return `${API_BASE}/orders/${encodeURIComponent(orderId)}/stream?token=${encodeURIComponent(token)}`;

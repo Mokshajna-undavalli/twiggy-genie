@@ -77,6 +77,9 @@ const DESSERT_KEYWORDS = [
   "tiramisu",
   "cheesecake",
   "pudding",
+  "custard",
+  "chikki",
+  "fruit",
 ];
 
 function isDessertDish(name: string, cuisine: string): boolean {
